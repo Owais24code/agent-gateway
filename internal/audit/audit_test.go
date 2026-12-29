@@ -32,6 +32,14 @@ func TestObserve(t *testing.T) {
 		// Python's JSON parser accepts NaN, so such a call could still run.
 		{"line only a lenient parser accepts", `{"method":"tools/call","params":{"name":"x","arguments":{"n":NaN}}}`,
 			[]string{"unparsed_message "}},
+		// Python servers also end a line at a carriage return, so they would
+		// read the middle part as a message of its own.
+		{"call hidden between carriage returns", `{"method":"ping","params":[` + "\r" + call + "\r" + `]}`,
+			[]string{"unparsed_message "}},
+		{"windows line ending", call + "\r", []string{"tools/call write_note"}},
+		// Parsers disagree on which duplicate wins.
+		{"duplicate key", `{"method":"tools/call","method":"ping"}`, []string{"unparsed_message "}},
+		{"invalid text in a name", `{"method":"tools/call","params":{"name":"a` + "\xff" + `"}}`, []string{"unparsed_message "}},
 		{"malformed", `{"method":`, []string{"unparsed_message "}},
 	}
 	for _, tt := range tests {
