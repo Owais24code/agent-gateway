@@ -20,16 +20,21 @@ type Entry struct {
 
 // Log writes one JSON object per line. Several goroutines may use it.
 type Log struct {
-	mu  sync.Mutex
-	out *json.Encoder
+	mu     sync.Mutex
+	append func(Entry) error
 }
 
-func New(out io.Writer) *Log { return &Log{out: json.NewEncoder(out)} }
+// New returns a log that writes plain entries to a stream. They are not
+// chained, because others may write to the same stream. Use Open for a file.
+func New(out io.Writer) *Log {
+	lines := json.NewEncoder(out)
+	return &Log{append: func(e Entry) error { return lines.Encode(e) }}
+}
 
 // Write adds an entry and sets its time.
 func (l *Log) Write(e Entry) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	e.Time = time.Now().UTC()
-	return l.out.Encode(e)
+	return l.append(e)
 }

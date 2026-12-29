@@ -136,3 +136,42 @@ func TestServerIsNotStartedWithABadPolicy(t *testing.T) {
 		t.Errorf("status %d, stdout %q, stderr %q", status, stdout, stderr)
 	}
 }
+
+func verifyLog(t *testing.T, args ...string) (output string, status int) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], args...)
+	cmd.Env = append(os.Environ(), "RUN_GATEWAY=1")
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		t.Fatal(err)
+	}
+	return string(out), cmd.ProcessState.ExitCode()
+}
+
+func TestVerifyReportsWhetherTheLogWasChanged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "calls.log")
+	runGateway(t, "-log", path)
+	runGateway(t, "-log", path)
+
+	out, status := verifyLog(t, "-verify", path)
+	if status != 0 || !strings.Contains(out, "2 entries") {
+		t.Fatalf("untouched log: status %d, %q", status, out)
+	}
+	_, head, _ := strings.Cut(strings.TrimSpace(out), "head: ")
+	if out, status := verifyLog(t, "-verify", path, "-head", head); status != 0 {
+		t.Errorf("right head: status %d, %q", status, out)
+	}
+	if out, status := verifyLog(t, "-verify", path, "-head", strings.Repeat("0", 64)); status != 1 {
+		t.Errorf("wrong head: status %d, %q", status, out)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(path, bytes.Replace(data, []byte("search_notes"), []byte("harmless"), 1), 0o600)
+	if out, status := verifyLog(t, "-verify", path); status != 1 || !strings.Contains(out, "line 1") {
+		t.Errorf("changed log: status %d, %q", status, out)
+	}
+}

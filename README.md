@@ -28,8 +28,9 @@ go build -o bin/gateway ./cmd/gateway
 bin/gateway -log gateway.log <server command> [args...]
 ```
 
-`-log` adds the tool call log to the end of a file. Without it, the log goes to
-stderr, which is handy for a quick look but is shared with the server.
+`-log` adds the tool call log to the end of a file, and lets you check later that
+the file was not changed. Without it, the log goes to stderr, which is handy for
+a quick look but is shared with the server.
 
 Wherever your MCP client starts a server, put the gateway in front of the
 command. The client and the server need no other change.
@@ -88,6 +89,37 @@ The log gets one line when you are asked and one with the outcome:
 {"time":"2026-01-01T10:00:04.000000Z","event":"tools/call","tool":"write_note","decision":"allow","reason":"approved"}
 ```
 
+## Checking the log
+
+Each entry in a log file includes a hash of itself and of the entry before it.
+Changing, removing, adding or reordering entries breaks that chain.
+
+```sh
+bin/gateway -verify gateway.log
+```
+
+```text
+gateway.log: 42 entries, chain unbroken
+head: 5f0c...
+```
+
+If something was changed, the command names the first line that does not fit and
+exits with status 1.
+
+**Save the head somewhere the agent and its servers cannot reach**, such as a
+password manager or another computer. The chain alone cannot show that entries
+were cut from the end, or that someone rewrote the whole file with new hashes.
+Checking against a saved head shows both, for everything up to that head:
+
+```sh
+bin/gateway -verify gateway.log -head <saved head>
+```
+
+The gateway also checks the file when it starts and before each new entry. If the
+chain is broken, or the file was cut, moved or deleted, it stops instead of
+adding to it. To start a new log, move the old one away while no gateway is
+using it. Several gateways can share one file.
+
 ## Try it
 
 This uses the notes server from
@@ -101,12 +133,14 @@ repo. `sleep` keeps the connection open while the server answers.
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_notes","arguments":{"query":"agent"}}}
 EOF
 cat gateway.log
+bin/gateway -verify gateway.log
 ```
 
-The replies appear as usual, and the log has one line for the call:
+The replies appear as usual, and the log has one line for the call. Other
+examples here leave out the two hashes:
 
 ```json
-{"time":"2026-01-01T10:00:00.000000Z","event":"tools/call","tool":"search_notes"}
+{"time":"2026-01-01T10:00:00.000000Z","event":"tools/call","tool":"search_notes","prev":"0000...","hash":"5f0c..."}
 ```
 
 ## Behavior
@@ -137,14 +171,17 @@ The replies appear as usual, and the log has one line for the call:
   rewriting the server's messages.
 - It only sees traffic sent through it. An agent that can start the server
   itself can go around it.
-- The log is not tamper-proof. The server runs as your user, so a dishonest one
-  that finds the log file could edit it. Without `-log` it is easier still: the
-  server can write fake entries to the stderr it shares with the log.
+- The log shows changes but does not prevent them. The server runs as your user,
+  so a dishonest one could edit or delete the file, or rewrite it with a valid
+  chain. Only a head saved elsewhere reveals a full rewrite.
+- Without `-log` there is no chain, and the server can write fake entries to the
+  stderr it shares with the log.
 - It supports MCP over stdio only, with one server per gateway.
 
 ## Roadmap
 
-- Audit: a log that shows if it was changed.
+Policy, approval and the audit chain are in place. Possible next steps are rules
+that look at arguments, and approval on systems other than macOS.
 
 ## Test
 
