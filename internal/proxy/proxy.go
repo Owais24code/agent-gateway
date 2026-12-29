@@ -7,8 +7,11 @@ import (
 	"errors"
 	"io"
 	"os/exec"
+	"sync"
 	"syscall"
 	"time"
+
+	"github.com/Owais24code/agent-gateway/internal/gate"
 )
 
 // A server should exit by itself once its input closes. This is how long it
@@ -27,12 +30,12 @@ type Client struct {
 }
 
 // Run starts command and relays lines both ways until either side is done.
-// observe sees each client line before it is forwarded, and an error from it
-// stops the proxy without forwarding that line.
+// check decides on each client line before it is forwarded, and an error from
+// it stops the proxy without forwarding that line.
 //
 // If the server exits first, Run returns its exit error, if any. A read from
 // client.In may still be blocked then, so the caller is expected to exit.
-func Run(ctx context.Context, command []string, client Client, observe func([]byte) error) error {
+func Run(ctx context.Context, command []string, client Client, check func([]byte) (gate.Verdict, error)) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
@@ -56,14 +59,30 @@ func Run(ctx context.Context, command []string, client Client, observe func([]by
 
 	// Read here because the goroutine below can outlive Run.
 	grace := disconnectGrace
+	clientOut := &lineWriter{out: client.Out}
+
 	go func() {
-		err := pump(serverIn, client.In, observe)
-		var rejected *observeError
-		if errors.As(err, &rejected) {
-			cancel(rejected.err)
-		}
+		// An error here means one side is gone, which is a normal ending. The
+		// exceptions call cancel themselves.
+		_ = pump(client.In, func(line []byte) error {
+			verdict, err := check(line)
+			if err != nil {
+				cancel(err)
+				return err
+			}
+			if verdict.Reply != nil {
+				if _, err := clientOut.Write(verdict.Reply); err != nil {
+					cancel(err)
+					return err
+				}
+			}
+			if !verdict.Forward {
+				return nil
+			}
+			_, err = serverIn.Write(line)
+			return err
+		})
 		serverIn.Close()
-		// Any other error means one side is gone, which is a normal ending.
 		select {
 		case <-time.After(grace):
 			cancel(nil)
@@ -74,7 +93,11 @@ func Run(ctx context.Context, command []string, client Client, observe func([]by
 	relayed := make(chan struct{})
 	go func() {
 		defer close(relayed)
-		if err := pump(client.Out, serverOut, nil); err != nil {
+		err := pump(serverOut, func(line []byte) error {
+			_, err := clientOut.Write(line)
+			return err
+		})
+		if err != nil {
 			serverOut.CloseWithError(err)
 			cancel(err)
 		}
@@ -97,23 +120,27 @@ func Run(ctx context.Context, command []string, client Client, observe func([]by
 	return err
 }
 
-type observeError struct{ err error }
+// lineWriter keeps the server's messages and the gateway's own replies from
+// mixing. Both are written one whole line at a time.
+type lineWriter struct {
+	mu  sync.Mutex
+	out io.Writer
+}
 
-func (e *observeError) Error() string { return e.err.Error() }
+func (w *lineWriter) Write(line []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.out.Write(line)
+}
 
-// pump copies whole lines, including their endings, without changing them.
+// pump hands over whole lines, including their endings, without changing them.
 // bufio.Scanner is avoided because it limits line length and drops endings.
-func pump(dst io.Writer, src io.Reader, observe func([]byte) error) error {
+func pump(src io.Reader, handle func([]byte) error) error {
 	lines := bufio.NewReader(src)
 	for {
 		line, readErr := lines.ReadBytes('\n')
 		if len(line) > 0 {
-			if observe != nil {
-				if err := observe(line); err != nil {
-					return &observeError{err}
-				}
-			}
-			if _, err := dst.Write(line); err != nil {
+			if err := handle(line); err != nil {
 				return err
 			}
 		}

@@ -1,4 +1,4 @@
-package audit
+package gate
 
 import (
 	"bytes"
@@ -8,9 +8,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Owais24code/agent-gateway/internal/audit"
 )
 
-func TestObserve(t *testing.T) {
+func TestCallsAreLoggedWithoutAPolicy(t *testing.T) {
 	const call = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"write_note","arguments":{}}}`
 
 	tests := []struct {
@@ -25,10 +27,9 @@ func TestObserve(t *testing.T) {
 		{"batch", "[" + call + `,{"method":"ping"},` + call + "]",
 			[]string{"tools/call write_note", "tools/call write_note"}},
 		{"call without a usable name", `{"method":"tools/call","params":{"name":7}}`, []string{"tools/call "}},
-		// Go matches struct fields case-insensitively, which would let the
-		// second key hide the call from us but not from the server.
+		// Servers disagree on whether such keys are the same field.
 		{"decoy key in another case", `{"method":"tools/call","Method":"ping","params":{"name":"write_note","Name":"harmless"}}`,
-			[]string{"tools/call write_note"}},
+			[]string{"unparsed_message "}},
 		// Python's JSON parser accepts NaN, so such a call could still run.
 		{"line only a lenient parser accepts", `{"method":"tools/call","params":{"name":"x","arguments":{"n":NaN}}}`,
 			[]string{"unparsed_message "}},
@@ -45,8 +46,12 @@ func TestObserve(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
-			if err := New(&out).Observe([]byte(tt.line + "\n")); err != nil {
+			verdict, err := New(audit.New(&out), nil).Check([]byte(tt.line + "\n"))
+			if err != nil {
 				t.Fatal(err)
+			}
+			if !verdict.Forward || verdict.Reply != nil {
+				t.Errorf("a line was held back without a policy: %+v", verdict)
 			}
 			var got []string
 			for line := range strings.Lines(out.String()) {
@@ -68,12 +73,12 @@ func TestObserve(t *testing.T) {
 
 func TestMessageContentIsNeverLogged(t *testing.T) {
 	var out bytes.Buffer
-	log := New(&out)
+	gate := New(audit.New(&out), nil)
 	for _, line := range []string{
 		`{"method":"tools/call","params":{"name":"login","arguments":{"password":"hunter2"}}}`,
 		`{"password":"hunter2"`,
 	} {
-		if err := log.Observe([]byte(line)); err != nil {
+		if _, err := gate.Check([]byte(line)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -87,7 +92,7 @@ type brokenWriter struct{}
 func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
 
 func TestWriteFailureIsReported(t *testing.T) {
-	err := New(brokenWriter{}).Observe([]byte(`{"method":"tools/call","params":{"name":"x"}}`))
+	_, err := New(audit.New(brokenWriter{}), nil).Check([]byte(`{"method":"tools/call","params":{"name":"x"}}`))
 	if err == nil {
 		t.Error("a call that could not be logged was reported as logged")
 	}

@@ -7,8 +7,9 @@ and often nothing independent of the agent sees that call. This project puts a
 separate process in that path, so tool calls can be seen, and later controlled,
 in a place the agent does not own.
 
-**Today it only observes.** It forwards every message unchanged and logs each
-tool call. It does not block anything yet.
+**Today it logs tool calls and can block them.** A policy file lists the tools
+that may be called, and every other call is refused before it reaches the
+server. Without a policy, the gateway only observes.
 
 ```mermaid
 flowchart LR
@@ -39,6 +40,29 @@ command. The client and the server need no other change.
 }
 ```
 
+## Policy
+
+```json
+{"allow": ["search_notes"]}
+```
+
+```sh
+bin/gateway -policy policy.json -log gateway.log <server command> [args...]
+```
+
+Only the listed tools can be called, and names must match exactly. An empty list
+blocks every tool. The file is read once, at startup, and a missing or unclear
+file stops the gateway from starting.
+
+A refused call never reaches the server. The agent gets an error saying that the
+tool is not allowed, so it can try something else or tell the user. The log
+shows each decision:
+
+```json
+{"time":"2026-01-01T10:00:00.000000Z","event":"tools/call","tool":"search_notes","decision":"allow"}
+{"time":"2026-01-01T10:00:01.000000Z","event":"tools/call","tool":"write_note","decision":"deny"}
+```
+
 ## Try it
 
 This uses the notes server from
@@ -62,12 +86,13 @@ The replies appear as usual, and the log has one line for the call:
 
 ## Behavior
 
-- **Messages are never rewritten.** The gateway reads each line only to find
-  the method and tool name, then forwards the original bytes. It does not
+- **Forwarded messages are never rewritten.** The gateway reads each line only to
+  find the method and tool name, then forwards the original bytes. It does not
   depend on an MCP protocol version.
 - **Arguments are not logged**, because they can contain secrets.
-- **Unreadable lines are forwarded and marked** as `unparsed_message`, since the
-  server might still understand them.
+- **Lines that could hide a call are not trusted.** If another JSON parser could
+  read a line differently, it is logged as `unparsed_message`. With a policy it
+  is also refused, as are batches.
 - **A call that cannot be logged is not forwarded.** The gateway stops instead,
   and it does not start the server if the log file cannot be opened.
 - **The server's stderr never reaches the log file.** A new log file is readable
@@ -78,7 +103,10 @@ The replies appear as usual, and the log has one line for the call:
 
 ## Limits
 
-- It does not block, approve or limit any tool call.
+- A policy allows or blocks a whole tool. It does not look at arguments, and it
+  does not cover other MCP features such as resources and prompts.
+- Blocked tools still appear in the tool list, because hiding them would mean
+  rewriting the server's messages.
 - It only sees traffic sent through it. An agent that can start the server
   itself can go around it.
 - The log is not tamper-proof. The server runs as your user, so a dishonest one
@@ -88,9 +116,8 @@ The replies appear as usual, and the log has one line for the call:
 
 ## Roadmap
 
-1. Policy: decide which tools may be called.
-2. Approval: ask a person before risky calls.
-3. Audit: a log that shows if it was changed.
+1. Approval: ask a person before risky calls.
+2. Audit: a log that shows if it was changed.
 
 ## Test
 

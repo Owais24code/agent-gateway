@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"strings"
 )
 
 // Call is a request to run a tool.
@@ -60,13 +61,12 @@ func Read(line []byte) (Line, error) {
 }
 
 func readMessage(message jsontext.Value) (*Call, error) {
-	// json/v2 rejects duplicate keys and invalid text. The map keeps keys that
-	// differ only in case apart.
+	// json/v2 rejects duplicate keys and invalid text.
 	var fields map[string]jsontext.Value
 	if err := json.Unmarshal(message, &fields); err != nil {
 		return nil, err
 	}
-	if fields == nil {
+	if fields == nil || hasOtherCase(fields, "method", "params", "id") {
 		return nil, errAmbiguous
 	}
 	method, ok := fields["method"]
@@ -83,9 +83,25 @@ func readMessage(message jsontext.Value) (*Call, error) {
 	call := &Call{ID: fields["id"]}
 	var params map[string]jsontext.Value
 	if json.Unmarshal(fields["params"], &params) == nil {
+		if hasOtherCase(params, "name") {
+			return nil, errAmbiguous
+		}
 		call.Tool, _ = text(params["name"])
 	}
 	return call, nil
+}
+
+// hasOtherCase reports keys like "Name" next to or instead of "name". Some
+// servers treat them as the same field and others do not.
+func hasOtherCase(fields map[string]jsontext.Value, names ...string) bool {
+	for key := range fields {
+		for _, name := range names {
+			if key != name && strings.EqualFold(key, name) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func text(value jsontext.Value) (string, bool) {

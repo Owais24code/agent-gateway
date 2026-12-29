@@ -108,3 +108,31 @@ func TestCallsAreLoggedToStderrByDefault(t *testing.T) {
 		t.Errorf("call missing from stderr: %q", stderr)
 	}
 }
+
+func writePolicy(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "policy.json")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestPolicyDecidesWhatReachesTheServer(t *testing.T) {
+	// The fake server echoes what it receives, so stdout shows what got through.
+	stdout, stderr, _ := runGateway(t, "-policy", writePolicy(t, `{"allow":["search_notes"]}`))
+	if stdout != toolCall || !strings.Contains(stderr, `"tool":"search_notes","decision":"allow"`) {
+		t.Errorf("allowed call: stdout %q, stderr %q", stdout, stderr)
+	}
+	stdout, stderr, _ = runGateway(t, "-policy", writePolicy(t, `{"allow":["other"]}`))
+	if stdout != "" || !strings.Contains(stderr, `"tool":"search_notes","decision":"deny"`) {
+		t.Errorf("denied call: stdout %q, stderr %q", stdout, stderr)
+	}
+}
+
+func TestServerIsNotStartedWithABadPolicy(t *testing.T) {
+	stdout, stderr, status := runGateway(t, "-policy", writePolicy(t, `{"alow":[]}`))
+	if status != 1 || stdout != "" || strings.Contains(stderr, "forged") {
+		t.Errorf("status %d, stdout %q, stderr %q", status, stdout, stderr)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Owais24code/agent-gateway/internal/audit"
+	"github.com/Owais24code/agent-gateway/internal/gate"
 )
 
 // The test binary doubles as the upstream server, so the tests exercise real
@@ -40,11 +41,11 @@ func upstream(t *testing.T, mode string) []string {
 }
 
 // run fails the test instead of hanging when the proxy does not shut down.
-func run(t *testing.T, ctx context.Context, command []string, client Client, observe func([]byte) error) error {
+func run(t *testing.T, ctx context.Context, command []string, client Client, check func([]byte) (gate.Verdict, error)) error {
 	t.Helper()
 	client.Err = io.Discard
 	done := make(chan error, 1)
-	go func() { done <- Run(ctx, command, client, observe) }()
+	go func() { done <- Run(ctx, command, client, check) }()
 	select {
 	case err := <-done:
 		return err
@@ -54,12 +55,12 @@ func run(t *testing.T, ctx context.Context, command []string, client Client, obs
 	}
 }
 
-func ignore([]byte) error { return nil }
+func forward([]byte) (gate.Verdict, error) { return gate.Verdict{Forward: true}, nil }
 
 func TestToolCallIsForwardedByteForByteAndLogged(t *testing.T) {
 	var out, log bytes.Buffer
 	err := run(t, t.Context(), upstream(t, "echo"),
-		Client{In: strings.NewReader(toolCall), Out: &out}, audit.New(&log).Observe)
+		Client{In: strings.NewReader(toolCall), Out: &out}, gate.New(audit.New(&log), nil).Check)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +76,7 @@ func TestMalformedLineDoesNotStopTheProxy(t *testing.T) {
 	var out, log bytes.Buffer
 	in := "{not json\n\n\xff\x00\r\n" + toolCall
 	err := run(t, t.Context(), upstream(t, "echo"),
-		Client{In: strings.NewReader(in), Out: &out}, audit.New(&log).Observe)
+		Client{In: strings.NewReader(in), Out: &out}, gate.New(audit.New(&log), nil).Check)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +94,7 @@ func TestUpstreamExitClosesTheProxy(t *testing.T) {
 	defer keepOpen.Close()
 
 	var out bytes.Buffer
-	err := run(t, t.Context(), upstream(t, "exit"), Client{In: in, Out: &out}, ignore)
+	err := run(t, t.Context(), upstream(t, "exit"), Client{In: in, Out: &out}, forward)
 
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 3 {
@@ -108,7 +109,7 @@ func TestLongAndUnterminatedLinesAreForwarded(t *testing.T) {
 	in := strings.Repeat("x", 5<<20) + "\nno newline at the end"
 	var out bytes.Buffer
 	err := run(t, t.Context(), upstream(t, "echo"),
-		Client{In: strings.NewReader(in), Out: &out}, ignore)
+		Client{In: strings.NewReader(in), Out: &out}, forward)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +126,7 @@ func TestDisconnectStopsAnUpstreamThatIgnoresIt(t *testing.T) {
 	var out bytes.Buffer
 	start := time.Now()
 	err := run(t, t.Context(), upstream(t, "ignore-eof"),
-		Client{In: strings.NewReader(""), Out: &out}, ignore)
+		Client{In: strings.NewReader(""), Out: &out}, forward)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +151,7 @@ func TestCancelStopsTheUpstream(t *testing.T) {
 	ready := make(notifyWriter, 1)
 	started := make(chan struct{})
 	go func() { <-ready; close(started); cancel() }()
-	if err := run(t, ctx, upstream(t, "ignore-eof"), Client{In: in, Out: ready}, ignore); err != nil {
+	if err := run(t, ctx, upstream(t, "ignore-eof"), Client{In: in, Out: ready}, forward); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -164,11 +165,51 @@ func TestCallThatCannotBeLoggedIsNotForwarded(t *testing.T) {
 	full := errors.New("disk full")
 	var out bytes.Buffer
 	err := run(t, t.Context(), upstream(t, "echo"),
-		Client{In: strings.NewReader(toolCall), Out: &out}, func([]byte) error { return full })
+		Client{In: strings.NewReader(toolCall), Out: &out}, func([]byte) (gate.Verdict, error) { return gate.Verdict{Forward: true}, full })
 	if !errors.Is(err, full) {
 		t.Errorf("want the logging error, got %v", err)
 	}
 	if out.Len() != 0 {
 		t.Errorf("unlogged call reached the upstream: %q", out.String())
+	}
+}
+
+func TestRefusedCallIsAnsweredAndNotForwarded(t *testing.T) {
+	const refused, answer = "refuse me\n", "no\n"
+	var out bytes.Buffer
+	err := run(t, t.Context(), upstream(t, "echo"), Client{In: strings.NewReader(refused + toolCall), Out: &out},
+		func(line []byte) (gate.Verdict, error) {
+			if string(line) == refused {
+				return gate.Verdict{Reply: []byte(answer)}, nil
+			}
+			return gate.Verdict{Forward: true}, nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != answer+toolCall {
+		t.Errorf("got %q, want the answer and then the next message", out.String())
+	}
+}
+
+// Answers and server output share one stream, and a mix of the two inside one
+// line would break the protocol.
+func TestAnswersDoNotSplitServerMessages(t *testing.T) {
+	server := strings.Repeat("s", 200_000) + "\n"
+	answer := strings.Repeat("a", 200_000) + "\n"
+	var out bytes.Buffer
+	err := run(t, t.Context(), upstream(t, "echo"),
+		Client{In: strings.NewReader(strings.Repeat("refuse\n"+server, 20)), Out: &out},
+		func(line []byte) (gate.Verdict, error) {
+			if string(line) == "refuse\n" {
+				return gate.Verdict{Reply: []byte(answer)}, nil
+			}
+			return gate.Verdict{Forward: true}, nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(out.String(), server) != 20 || strings.Count(out.String(), answer) != 20 {
+		t.Error("messages were mixed together or lost")
 	}
 }

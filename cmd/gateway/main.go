@@ -12,14 +12,17 @@ import (
 	"syscall"
 
 	"github.com/Owais24code/agent-gateway/internal/audit"
+	"github.com/Owais24code/agent-gateway/internal/gate"
+	"github.com/Owais24code/agent-gateway/internal/policy"
 	"github.com/Owais24code/agent-gateway/internal/proxy"
 )
 
 // Nothing in this program may print to stdout: it carries the MCP messages.
 func main() {
 	logPath := flag.String("log", "", "append the tool call log to this `file` instead of stderr")
+	policyPath := flag.String("policy", "", "allow only the tools listed in this `file`")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: gateway [-log file] <server command> [args...]")
+		fmt.Fprintln(os.Stderr, "usage: gateway [-log file] [-policy file] <server command> [args...]")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -40,13 +43,22 @@ func main() {
 		log = file
 	}
 
+	var rules *policy.Policy
+	if *policyPath != "" {
+		var err error
+		if rules, err = policy.Load(*policyPath); err != nil {
+			fmt.Fprintln(os.Stderr, "gateway:", err)
+			os.Exit(1)
+		}
+	}
+
 	// Clients stop a slow server with SIGTERM. Without this the gateway would
 	// die alone and leave the server running.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	client := proxy.Client{In: os.Stdin, Out: os.Stdout, Err: os.Stderr}
-	err := proxy.Run(ctx, flag.Args(), client, audit.New(log).Observe)
+	err := proxy.Run(ctx, flag.Args(), client, gate.New(audit.New(log), rules).Check)
 	if err == nil {
 		return
 	}
