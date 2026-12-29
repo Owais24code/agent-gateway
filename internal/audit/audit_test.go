@@ -1,0 +1,86 @@
+package audit
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestObserve(t *testing.T) {
+	const call = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"write_note","arguments":{}}}`
+
+	tests := []struct {
+		name string
+		line string
+		want []string // "event tool" for each expected entry
+	}{
+		{"tool call", call, []string{"tools/call write_note"}},
+		{"other method", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, nil},
+		{"notification", `{"jsonrpc":"2.0","method":"notifications/initialized"}`, nil},
+		{"blank line", "  ", nil},
+		{"batch", "[" + call + `,{"method":"ping"},` + call + "]",
+			[]string{"tools/call write_note", "tools/call write_note"}},
+		{"call without a usable name", `{"method":"tools/call","params":{"name":7}}`, []string{"tools/call "}},
+		// Go matches struct fields case-insensitively, which would let the
+		// second key hide the call from us but not from the server.
+		{"decoy key in another case", `{"method":"tools/call","Method":"ping","params":{"name":"write_note","Name":"harmless"}}`,
+			[]string{"tools/call write_note"}},
+		// Python's JSON parser accepts NaN, so such a call could still run.
+		{"line only a lenient parser accepts", `{"method":"tools/call","params":{"name":"x","arguments":{"n":NaN}}}`,
+			[]string{"unparsed_message "}},
+		{"malformed", `{"method":`, []string{"unparsed_message "}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			if err := New(&out).Observe([]byte(tt.line + "\n")); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for line := range strings.Lines(out.String()) {
+				var e struct{ Time, Event, Tool string }
+				if err := json.Unmarshal([]byte(line), &e); err != nil {
+					t.Fatalf("log line is not JSON: %q", line)
+				}
+				if _, err := time.Parse(time.RFC3339Nano, e.Time); err != nil {
+					t.Errorf("bad timestamp: %v", err)
+				}
+				got = append(got, e.Event+" "+e.Tool)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestMessageContentIsNeverLogged(t *testing.T) {
+	var out bytes.Buffer
+	log := New(&out)
+	for _, line := range []string{
+		`{"method":"tools/call","params":{"name":"login","arguments":{"password":"hunter2"}}}`,
+		`{"password":"hunter2"`,
+	} {
+		if err := log.Observe([]byte(line)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out.Len() == 0 || strings.Contains(out.String(), "hunter2") {
+		t.Errorf("want entries without message content, got %q", out.String())
+	}
+}
+
+type brokenWriter struct{}
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+func TestWriteFailureIsReported(t *testing.T) {
+	err := New(brokenWriter{}).Observe([]byte(`{"method":"tools/call","params":{"name":"x"}}`))
+	if err == nil {
+		t.Error("a call that could not be logged was reported as logged")
+	}
+}

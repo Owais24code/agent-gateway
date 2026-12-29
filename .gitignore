@@ -1,0 +1,5 @@
+.env
+*.log
+bin/
+.DS_Store
+CLAUDE.md
