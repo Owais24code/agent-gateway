@@ -54,6 +54,8 @@ func Run(ctx context.Context, command []string, client Client, observe func([]by
 		return err
 	}
 
+	// Read here because the goroutine below can outlive Run.
+	grace := disconnectGrace
 	go func() {
 		err := pump(serverIn, client.In, observe)
 		var rejected *observeError
@@ -63,7 +65,7 @@ func Run(ctx context.Context, command []string, client Client, observe func([]by
 		serverIn.Close()
 		// Any other error means one side is gone, which is a normal ending.
 		select {
-		case <-time.After(disconnectGrace):
+		case <-time.After(grace):
 			cancel(nil)
 		case <-ctx.Done():
 		}
