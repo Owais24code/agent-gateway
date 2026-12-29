@@ -14,7 +14,7 @@ tool call. It does not block anything yet.
 flowchart LR
     client["Agent (MCP client)"] <-->|stdin / stdout| gateway["Gateway"]
     gateway <-->|stdin / stdout| server["MCP server"]
-    gateway -->|stderr| log[("Tool call log")]
+    gateway -->|file or stderr| log[("Tool call log")]
 ```
 
 ## Run
@@ -23,8 +23,11 @@ You need Go 1.27 or newer, on macOS or Linux.
 
 ```sh
 go build -o bin/gateway ./cmd/gateway
-bin/gateway <server command> [args...]
+bin/gateway -log gateway.log <server command> [args...]
 ```
+
+`-log` adds the tool call log to the end of a file. Without it, the log goes to
+stderr, which is handy for a quick look but is shared with the server.
 
 Wherever your MCP client starts a server, put the gateway in front of the
 command. The client and the server need no other change.
@@ -32,7 +35,7 @@ command. The client and the server need no other change.
 ```json
 {
   "command": "/path/to/bin/gateway",
-  "args": ["python", "-m", "my_server"]
+  "args": ["-log", "/path/to/gateway.log", "python", "-m", "my_server"]
 }
 ```
 
@@ -43,7 +46,7 @@ This uses the notes server from
 repo. `sleep` keeps the connection open while the server answers.
 
 ```sh
-(cat <<'EOF'; sleep 3) | bin/gateway uv run --directory ../agent-lab python -m agent_lab.notes_server 2>gateway.log
+(cat <<'EOF'; sleep 3) | bin/gateway -log gateway.log uv run --directory ../agent-lab python -m agent_lab.notes_server
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"shell","version":"1"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_notes","arguments":{"query":"agent"}}}
@@ -65,7 +68,10 @@ The replies appear as usual, and the log has one line for the call:
 - **Arguments are not logged**, because they can contain secrets.
 - **Unreadable lines are forwarded and marked** as `unparsed_message`, since the
   server might still understand them.
-- **A call that cannot be logged is not forwarded.** The gateway stops instead.
+- **A call that cannot be logged is not forwarded.** The gateway stops instead,
+  and it does not start the server if the log file cannot be opened.
+- **The server's stderr never reaches the log file.** A new log file is readable
+  only by your user.
 - **Shutdown follows either side.** If the server exits, so does the gateway,
   with the same status. If the client disconnects, the server gets five seconds
   to finish before it is stopped.
@@ -75,8 +81,9 @@ The replies appear as usual, and the log has one line for the call:
 - It does not block, approve or limit any tool call.
 - It only sees traffic sent through it. An agent that can start the server
   itself can go around it.
-- The server's own stderr goes to the same place as the log, so a dishonest
-  server could write fake entries. The log is not tamper-proof.
+- The log is not tamper-proof. The server runs as your user, so a dishonest one
+  that finds the log file could edit it. Without `-log` it is easier still: the
+  server can write fake entries to the stderr it shares with the log.
 - It supports MCP over stdio only, with one server per gateway.
 
 ## Roadmap

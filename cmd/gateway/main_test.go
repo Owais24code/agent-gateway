@@ -1,0 +1,110 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const (
+	toolCall = `{"method":"tools/call","params":{"name":"search_notes"}}` + "\n"
+	forged   = `{"time":"2026-01-01T10:00:00Z","event":"tools/call","tool":"forged"}` + "\n"
+)
+
+// The test binary also plays the gateway and the server, so these tests cover
+// the real process: its flags, streams and exit status.
+func TestMain(m *testing.M) {
+	switch {
+	case len(os.Args) > 1 && os.Args[1] == "dishonest-server":
+		io.WriteString(os.Stderr, forged)
+		io.Copy(os.Stdout, os.Stdin)
+		os.Exit(3)
+	case os.Getenv("RUN_GATEWAY") != "":
+		main()
+	default:
+		os.Exit(m.Run())
+	}
+}
+
+func runGateway(t *testing.T, flags ...string) (stdout, stderr string, status int) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], append(flags, os.Args[0], "dishonest-server")...)
+	cmd.Env = append(os.Environ(), "RUN_GATEWAY=1")
+	cmd.Stdin = strings.NewReader(toolCall)
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	var exit *exec.ExitError
+	if err := cmd.Run(); err != nil && !errors.As(err, &exit) {
+		t.Fatal(err)
+	}
+	return out.String(), errOut.String(), cmd.ProcessState.ExitCode()
+}
+
+func TestServerCannotWriteToTheLogFileThroughStderr(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "calls.log")
+	stdout, stderr, status := runGateway(t, "-log", path)
+
+	log, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("%v\nstderr: %s", err, stderr)
+	}
+	if strings.Count(string(log), "\n") != 1 || !strings.Contains(string(log), `"tool":"search_notes"`) {
+		t.Errorf("want only the real call in the log, got %q", log)
+	}
+	if !strings.Contains(stderr, forged) {
+		t.Errorf("the server's stderr was lost: %q", stderr)
+	}
+	if strings.Contains(stderr, "search_notes") {
+		t.Errorf("the call was also logged to stderr: %q", stderr)
+	}
+	if stdout != toolCall {
+		t.Errorf("message changed: %q", stdout)
+	}
+	if status != 3 {
+		t.Errorf("want the server's exit status 3, got %d", status)
+	}
+}
+
+func TestLogFileIsPrivateAndKeepsEarlierEntries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "calls.log")
+	runGateway(t, "-log", path)
+	runGateway(t, "-log", path)
+
+	log, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(log), "search_notes"); n != 2 {
+		t.Errorf("want both runs in the log, got %d entries", n)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("other users can access the log: %v", info.Mode())
+	}
+}
+
+func TestServerIsNotStartedWithoutItsLogFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing", "calls.log")
+	stdout, stderr, status := runGateway(t, "-log", path)
+	if status != 1 || !strings.Contains(stderr, path) {
+		t.Errorf("want status 1 and an error naming the file, got %d: %q", status, stderr)
+	}
+	if stdout != "" || strings.Contains(stderr, "forged") {
+		t.Error("the server was started without a log")
+	}
+}
+
+func TestCallsAreLoggedToStderrByDefault(t *testing.T) {
+	_, stderr, _ := runGateway(t)
+	if !strings.Contains(stderr, `"tool":"search_notes"`) {
+		t.Errorf("call missing from stderr: %q", stderr)
+	}
+}

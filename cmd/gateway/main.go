@@ -17,13 +17,27 @@ import (
 
 // Nothing in this program may print to stdout: it carries the MCP messages.
 func main() {
+	logPath := flag.String("log", "", "append the tool call log to this `file` instead of stderr")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: gateway <server command> [args...]")
+		fmt.Fprintln(os.Stderr, "usage: gateway [-log file] <server command> [args...]")
+		flag.PrintDefaults()
 	}
 	flag.Parse()
 	if flag.NArg() == 0 {
 		flag.Usage()
 		os.Exit(2)
+	}
+
+	log := os.Stderr
+	if *logPath != "" {
+		// The server shares our stderr and could write fake entries there. It
+		// does not inherit this file, because Go closes it in child processes.
+		file, err := os.OpenFile(*logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "gateway:", err)
+			os.Exit(1)
+		}
+		log = file
 	}
 
 	// Clients stop a slow server with SIGTERM. Without this the gateway would
@@ -32,7 +46,7 @@ func main() {
 	defer stop()
 
 	client := proxy.Client{In: os.Stdin, Out: os.Stdout, Err: os.Stderr}
-	err := proxy.Run(ctx, flag.Args(), client, audit.New(os.Stderr).Observe)
+	err := proxy.Run(ctx, flag.Args(), client, audit.New(log).Observe)
 	if err == nil {
 		return
 	}
