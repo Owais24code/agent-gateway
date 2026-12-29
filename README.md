@@ -1,5 +1,7 @@
 # Agent Security Gateway
 
+[![Test](https://github.com/Owais24code/agent-gateway/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/Owais24code/agent-gateway/actions/workflows/test.yml)
+
 A proxy that sits between an AI agent and its tools.
 
 Agents reach tools through MCP servers. The agent decides which tool to call,
@@ -188,3 +190,9 @@ that look at arguments, and approval on systems other than macOS.
 ```sh
 go test ./...
 ```
+
+GitHub runs the tests on macOS and Linux for every push.
+
+## License
+
+[MIT](LICENSE)
