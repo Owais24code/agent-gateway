@@ -10,7 +10,9 @@ import (
 	"os/exec"
 	"os/signal"
 	"syscall"
+	"time"
 
+	"github.com/Owais24code/agent-gateway/internal/approve"
 	"github.com/Owais24code/agent-gateway/internal/audit"
 	"github.com/Owais24code/agent-gateway/internal/gate"
 	"github.com/Owais24code/agent-gateway/internal/policy"
@@ -21,12 +23,13 @@ import (
 func main() {
 	logPath := flag.String("log", "", "append the tool call log to this `file` instead of stderr")
 	policyPath := flag.String("policy", "", "allow only the tools listed in this `file`")
+	askTimeout := flag.Duration("ask-timeout", 25*time.Second, "refuse a call if nobody answers within this `time`")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: gateway [-log file] [-policy file] <server command> [args...]")
+		fmt.Fprintln(os.Stderr, "usage: gateway [-log file] [-policy file] [-ask-timeout time] <server command> [args...]")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if flag.NArg() == 0 {
+	if flag.NArg() == 0 || *askTimeout <= 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -58,7 +61,7 @@ func main() {
 	defer stop()
 
 	client := proxy.Client{In: os.Stdin, Out: os.Stdout, Err: os.Stderr}
-	err := proxy.Run(ctx, flag.Args(), client, gate.New(audit.New(log), rules).Check)
+	err := proxy.Run(ctx, flag.Args(), client, gate.New(audit.New(log), rules, approve.Dialog, *askTimeout).Check)
 	if err == nil {
 		return
 	}

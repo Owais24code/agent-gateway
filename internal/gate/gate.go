@@ -2,9 +2,12 @@
 package gate
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"sync"
+	"time"
 
 	"github.com/Owais24code/agent-gateway/internal/audit"
 	"github.com/Owais24code/agent-gateway/internal/mcp"
@@ -15,16 +18,32 @@ import (
 type Verdict struct {
 	Forward bool
 	Reply   []byte // if set, a whole line to send back to the client
+	// Decide is set when a person has to be asked first. It waits for the
+	// answer and returns the real verdict. It must be called once.
+	Decide func(context.Context) (Verdict, error)
 }
 
+// Gate decides on client lines. Check is for one goroutine, but the Decide
+// functions it returns can run in others.
 type Gate struct {
-	log    *audit.Log
-	policy *policy.Policy
+	log     *audit.Log
+	policy  *policy.Policy
+	ask     Approver
+	timeout time.Duration
+	turn    chan struct{}
+
+	mu      sync.Mutex
+	next    int
+	waiting map[int]waitingCall
 }
 
-// New returns a gate that enforces rules. With nil rules it only logs.
-func New(log *audit.Log, rules *policy.Policy) *Gate {
-	return &Gate{log: log, policy: rules}
+// New returns a gate that enforces rules. With nil rules it only logs. Calls
+// that need approval are refused if ask gives no answer within timeout.
+func New(log *audit.Log, rules *policy.Policy, ask Approver, timeout time.Duration) *Gate {
+	return &Gate{
+		log: log, policy: rules, ask: ask, timeout: timeout,
+		turn: make(chan struct{}, 1), waiting: map[int]waitingCall{},
+	}
 }
 
 // Check decides on one line and logs the decision before it takes effect. If
@@ -49,25 +68,29 @@ func (g *Gate) Check(line []byte) (Verdict, error) {
 		// current MCP revisions no longer use batches.
 		return g.refuseUnlessObserving("batch_message", "The gateway does not accept batches.")
 	}
+	if message.Cancels != "" {
+		g.cancelWaiting(message.Cancels)
+	}
 	if len(message.Calls) == 0 {
 		return Verdict{Forward: true}, nil
 	}
 
 	call := message.Calls[0]
-	entry := audit.Entry{Event: "tools/call", Tool: &call.Tool, Decision: "deny"}
-	verdict := Verdict{}
-	if g.policy.Allows(call.Tool) {
+	entry := audit.Entry{Event: "tools/call", Tool: &call.Tool}
+	switch g.policy.Decide(call.Tool) {
+	case policy.Allow:
 		entry.Decision = "allow"
-		verdict.Forward = true
-	} else if kind := call.ID.Kind(); kind == '"' || kind == '0' {
-		// Without a reply the client would wait forever. Notifications have no
-		// id and expect none.
-		verdict.Reply, err = denial(call)
+		return Verdict{Forward: true}, g.log.Write(entry)
+	case policy.Ask:
+		return g.hold(call)
+	default:
+		verdict, err := refuse(call, fmt.Sprintf("The tool %q is not allowed by the gateway's policy.", call.Tool))
 		if err != nil {
 			return Verdict{}, err
 		}
+		entry.Decision = "deny"
+		return verdict, g.log.Write(entry)
 	}
-	return verdict, g.log.Write(entry)
 }
 
 func (g *Gate) refuseUnlessObserving(event, reason string) (Verdict, error) {
@@ -105,16 +128,21 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 
-// denial is a tool result marked as an error, not a protocol error, because
-// clients pass the former on to the model. Newer MCP revisions require
+// refuse answers with a tool result marked as an error, not a protocol error,
+// because clients pass the former on to the model. Newer MCP revisions require
 // resultType, and older ones ignore it.
-func denial(call mcp.Call) ([]byte, error) {
-	text := fmt.Sprintf("The tool %q is not allowed by the gateway's policy.", call.Tool)
-	return encode(reply{ID: call.ID, Result: &toolResult{
+func refuse(call mcp.Call, reason string) (Verdict, error) {
+	// Without a reply the client would wait forever. Notifications have no id
+	// and expect none.
+	if kind := call.ID.Kind(); kind != '"' && kind != '0' {
+		return Verdict{}, nil
+	}
+	line, err := encode(reply{ID: call.ID, Result: &toolResult{
 		ResultType: "complete",
-		Content:    []content{{Type: "text", Text: text}},
+		Content:    []content{{Type: "text", Text: reason}},
 		IsError:    true,
 	}})
+	return Verdict{Reply: line}, err
 }
 
 func encode(r reply) ([]byte, error) {

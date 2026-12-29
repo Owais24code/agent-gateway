@@ -7,9 +7,10 @@ and often nothing independent of the agent sees that call. This project puts a
 separate process in that path, so tool calls can be seen, and later controlled,
 in a place the agent does not own.
 
-**Today it logs tool calls and can block them.** A policy file lists the tools
-that may be called, and every other call is refused before it reaches the
-server. Without a policy, the gateway only observes.
+**Today it logs tool calls, blocks them, or asks you first.** A policy file says
+which tools may be called and which need your approval. Every other call is
+refused before it reaches the server. Without a policy, the gateway only
+observes.
 
 ```mermaid
 flowchart LR
@@ -43,16 +44,19 @@ command. The client and the server need no other change.
 ## Policy
 
 ```json
-{"allow": ["search_notes"]}
+{"allow": ["search_notes"], "ask": ["write_note"]}
 ```
 
 ```sh
 bin/gateway -policy policy.json -log gateway.log <server command> [args...]
 ```
 
-Only the listed tools can be called, and names must match exactly. An empty list
-blocks every tool. The file is read once, at startup, and a missing or unclear
-file stops the gateway from starting.
+- `allow` tools run right away.
+- `ask` tools run only if you approve the call. This list is optional.
+- Everything else is blocked. Names must match exactly.
+
+The file is read once, at startup, and a missing or unclear file stops the
+gateway from starting.
 
 A refused call never reaches the server. The agent gets an error saying that the
 tool is not allowed, so it can try something else or tell the user. The log
@@ -60,7 +64,28 @@ shows each decision:
 
 ```json
 {"time":"2026-01-01T10:00:00.000000Z","event":"tools/call","tool":"search_notes","decision":"allow"}
-{"time":"2026-01-01T10:00:01.000000Z","event":"tools/call","tool":"write_note","decision":"deny"}
+{"time":"2026-01-01T10:00:01.000000Z","event":"tools/call","tool":"delete_note","decision":"deny"}
+```
+
+### Approval
+
+For an `ask` tool, the gateway opens a macOS dialog with the tool and all its
+arguments. **Deny** is the default button. Elsewhere than macOS there is no
+dialog yet, so these calls are refused.
+
+- **No answer means no.** A call is refused after 25 seconds. Set
+  `-ask-timeout` to change that, but keep it shorter than your MCP client's own
+  timeout. Otherwise you could approve a call that the agent has given up on.
+- **You see everything or nothing runs.** Hidden characters are spelled out, and
+  a call that is too long for the dialog is refused, not shortened.
+- **Other messages keep flowing** while a dialog is open. Dialogs appear one at a
+  time, and close if the client cancels the call or disconnects.
+
+The log gets one line when you are asked and one with the outcome:
+
+```json
+{"time":"2026-01-01T10:00:00.000000Z","event":"tools/call","tool":"write_note","decision":"ask"}
+{"time":"2026-01-01T10:00:04.000000Z","event":"tools/call","tool":"write_note","decision":"allow","reason":"approved"}
 ```
 
 ## Try it
@@ -105,6 +130,9 @@ The replies appear as usual, and the log has one line for the call:
 
 - A policy allows or blocks a whole tool. It does not look at arguments, and it
   does not cover other MCP features such as resources and prompts.
+- Approval is only as good as the reading. The dialog shows what the agent asked
+  for, not what the server will really do with it.
+- An agent that can control your screen or keyboard could click Allow itself.
 - Blocked tools still appear in the tool list, because hiding them would mean
   rewriting the server's messages.
 - It only sees traffic sent through it. An agent that can start the server
@@ -116,8 +144,7 @@ The replies appear as usual, and the log has one line for the call:
 
 ## Roadmap
 
-1. Approval: ask a person before risky calls.
-2. Audit: a log that shows if it was changed.
+- Audit: a log that shows if it was changed.
 
 ## Test
 

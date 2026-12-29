@@ -46,7 +46,7 @@ func TestCallsAreLoggedWithoutAPolicy(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
-			verdict, err := New(audit.New(&out), nil).Check([]byte(tt.line + "\n"))
+			verdict, err := New(audit.New(&out), nil, nil, 0).Check([]byte(tt.line + "\n"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -73,7 +73,7 @@ func TestCallsAreLoggedWithoutAPolicy(t *testing.T) {
 
 func TestMessageContentIsNeverLogged(t *testing.T) {
 	var out bytes.Buffer
-	gate := New(audit.New(&out), nil)
+	gate := New(audit.New(&out), nil, nil, 0)
 	for _, line := range []string{
 		`{"method":"tools/call","params":{"name":"login","arguments":{"password":"hunter2"}}}`,
 		`{"password":"hunter2"`,
@@ -92,7 +92,7 @@ type brokenWriter struct{}
 func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
 
 func TestWriteFailureIsReported(t *testing.T) {
-	_, err := New(audit.New(brokenWriter{}), nil).Check([]byte(`{"method":"tools/call","params":{"name":"x"}}`))
+	_, err := New(audit.New(brokenWriter{}), nil, nil, 0).Check([]byte(`{"method":"tools/call","params":{"name":"x"}}`))
 	if err == nil {
 		t.Error("a call that could not be logged was reported as logged")
 	}

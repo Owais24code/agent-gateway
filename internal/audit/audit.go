@@ -4,6 +4,7 @@ package audit
 import (
 	"encoding/json"
 	"io"
+	"sync"
 	"time"
 )
 
@@ -14,15 +15,21 @@ type Entry struct {
 	Event    string    `json:"event"`
 	Tool     *string   `json:"tool,omitempty"`
 	Decision string    `json:"decision,omitempty"` // empty without a policy
+	Reason   string    `json:"reason,omitempty"`   // how an approval ended
 }
 
-// Log writes one JSON object per line. It is not safe for concurrent use.
-type Log struct{ out *json.Encoder }
+// Log writes one JSON object per line. Several goroutines may use it.
+type Log struct {
+	mu  sync.Mutex
+	out *json.Encoder
+}
 
 func New(out io.Writer) *Log { return &Log{out: json.NewEncoder(out)} }
 
 // Write adds an entry and sets its time.
 func (l *Log) Write(e Entry) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	e.Time = time.Now().UTC()
 	return l.out.Encode(e)
 }

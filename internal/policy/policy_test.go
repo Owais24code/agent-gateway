@@ -20,11 +20,11 @@ func TestOnlyListedToolsAreAllowed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !p.Allows("search_notes") {
+	if p.Decide("search_notes") != Allow {
 		t.Error("a listed tool was denied")
 	}
 	for _, tool := range []string{"", "write_note", "Search_Notes", "search_notes ", "search_note"} {
-		if p.Allows(tool) {
+		if p.Decide(tool) != Deny {
 			t.Errorf("%q was allowed", tool)
 		}
 	}
@@ -35,7 +35,7 @@ func TestEmptyListDeniesEverything(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Allows("search_notes") {
+	if p.Decide("search_notes") != Deny {
 		t.Error("a tool was allowed")
 	}
 }
@@ -45,6 +45,9 @@ func TestUnclearPoliciesAreRejected(t *testing.T) {
 	for _, content := range []string{
 		``, `{}`, `null`, `{"allow": null}`, `{"allow": "search_notes"}`, `{"allow": [""]}`, `{"allow": [null]}`,
 		`{"allow": ["a"], "deny": ["b"]}`, `{"Allow": ["a"]}`, `{"allow": ["a"], "allow": ["b"]}`, `{"allow": ["a"]} {}`,
+		`{"ask": ["a"]}`, `{"allow": [], "ask": null}`, `{"allow": [], "ask": [""]}`,
+		// Listing a tool twice leaves open which rule was meant.
+		`{"allow": ["a"], "ask": ["a"]}`,
 	} {
 		if _, err := load(t, content); err == nil {
 			t.Errorf("accepted %q", content)
@@ -52,5 +55,17 @@ func TestUnclearPoliciesAreRejected(t *testing.T) {
 	}
 	if _, err := Load(filepath.Join(t.TempDir(), "missing.json")); err == nil {
 		t.Error("accepted a missing file")
+	}
+}
+
+func TestToolsCanNeedApproval(t *testing.T) {
+	p, err := load(t, `{"allow": ["search_notes"], "ask": ["write_note"]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for tool, want := range map[string]Decision{"search_notes": Allow, "write_note": Ask, "other": Deny} {
+		if got := p.Decide(tool); got != want {
+			t.Errorf("%s: got %q, want %q", tool, got, want)
+		}
 	}
 }

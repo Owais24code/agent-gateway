@@ -60,6 +60,24 @@ func Run(ctx context.Context, command []string, client Client, check func([]byte
 	// Read here because the goroutine below can outlive Run.
 	grace := disconnectGrace
 	clientOut := &lineWriter{out: client.Out}
+	toServer := &lineWriter{out: serverIn}
+	questions := newTasks(ctx)
+	// A dialog left on screen after the session would ask about nothing.
+	defer questions.stop()
+
+	act := func(line []byte, verdict gate.Verdict) error {
+		if verdict.Reply != nil {
+			if _, err := clientOut.Write(verdict.Reply); err != nil {
+				cancel(err)
+				return err
+			}
+		}
+		if !verdict.Forward {
+			return nil
+		}
+		_, err := toServer.Write(line)
+		return err
+	}
 
 	go func() {
 		// An error here means one side is gone, which is a normal ending. The
@@ -70,18 +88,21 @@ func Run(ctx context.Context, command []string, client Client, check func([]byte
 				cancel(err)
 				return err
 			}
-			if verdict.Reply != nil {
-				if _, err := clientOut.Write(verdict.Reply); err != nil {
+			if verdict.Decide == nil {
+				return act(line, verdict)
+			}
+			// People are slow. Waiting here would hold up every other message.
+			questions.start(func(ctx context.Context) {
+				verdict, err := verdict.Decide(ctx)
+				if err != nil {
 					cancel(err)
-					return err
+					return
 				}
-			}
-			if !verdict.Forward {
-				return nil
-			}
-			_, err = serverIn.Write(line)
-			return err
+				_ = act(line, verdict)
+			})
+			return nil
 		})
+		questions.stop()
 		serverIn.Close()
 		select {
 		case <-time.After(grace):
@@ -120,8 +141,39 @@ func Run(ctx context.Context, command []string, client Client, check func([]byte
 	return err
 }
 
-// lineWriter keeps the server's messages and the gateway's own replies from
-// mixing. Both are written one whole line at a time.
+// tasks runs functions in the background until it is stopped.
+type tasks struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	mu      sync.Mutex
+	stopped bool
+	running sync.WaitGroup
+}
+
+func newTasks(parent context.Context) *tasks {
+	ctx, cancel := context.WithCancel(parent)
+	return &tasks{ctx: ctx, cancel: cancel}
+}
+
+func (t *tasks) start(f func(context.Context)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.stopped {
+		t.running.Go(func() { f(t.ctx) })
+	}
+}
+
+// stop cancels what is running and waits for it to finish.
+func (t *tasks) stop() {
+	t.mu.Lock()
+	t.stopped = true
+	t.mu.Unlock()
+	t.cancel()
+	t.running.Wait()
+}
+
+// lineWriter keeps lines from different goroutines from mixing. Each call
+// writes one whole line.
 type lineWriter struct {
 	mu  sync.Mutex
 	out io.Writer

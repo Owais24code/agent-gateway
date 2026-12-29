@@ -54,6 +54,7 @@ func TestPolicyVerdicts(t *testing.T) {
 		{"second name in another case", `{"id":1,"method":"tools/call","params":{"name":"search_notes","Name":"write_note"}}`, false, refusal, `"event":"unparsed_message"`},
 		{"second method in another case", `{"id":1,"method":"ping","METHOD":"tools/call","params":{"name":"write_note"}}`, false, refusal, `"event":"unparsed_message"`},
 		{"only method in another case", `{"id":1,"Method":"tools/call","params":{"name":"write_note"}}`, false, refusal, `"event":"unparsed_message"`},
+		{"second arguments in another case", `{"id":1,"method":"tools/call","params":{"name":"search_notes","arguments":{},"Arguments":{"x":1}}}`, false, refusal, `"event":"unparsed_message"`},
 		{"argument named like a field", `{"id":1,"method":"tools/call","params":{"name":"search_notes","arguments":{"Name":"x"}}}`, true, "", `"decision":"allow"`},
 		// Partly forwarding a batch would mean rewriting it.
 		{"batch", "[" + allowed + "]", false, refusal, `"event":"batch_message","decision":"deny"`},
@@ -61,7 +62,7 @@ func TestPolicyVerdicts(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var log bytes.Buffer
-			got, err := New(audit.New(&log), searchOnly(t)).Check([]byte(tt.line + "\n"))
+			got, err := New(audit.New(&log), searchOnly(t), nil, 0).Check([]byte(tt.line + "\n"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -85,7 +86,7 @@ func TestPolicyVerdicts(t *testing.T) {
 // protocol errors. The model needs to know why nothing happened.
 func TestDenialIsAToolErrorTheModelCanRead(t *testing.T) {
 	var log bytes.Buffer
-	got, err := New(audit.New(&log), searchOnly(t)).Check([]byte(`{"id":1,"method":"tools/call","params":{"name":"write_note"}}`))
+	got, err := New(audit.New(&log), searchOnly(t), nil, 0).Check([]byte(`{"id":1,"method":"tools/call","params":{"name":"write_note"}}`))
 	if err != nil {
 		t.Fatal(err)
 	}

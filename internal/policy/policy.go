@@ -8,10 +8,20 @@ import (
 	"slices"
 )
 
-// Policy lists the allowed tools. Everything else is denied, so a tool that a
-// server adds later stays blocked until someone chooses to allow it.
+// Decision is what the policy says about a tool.
+type Decision string
+
+const (
+	Allow Decision = "allow"
+	Ask   Decision = "ask" // a person decides on each call
+	Deny  Decision = "deny"
+)
+
+// Policy lists the tools that may be called. Everything else is denied, so a
+// tool that a server adds later stays blocked until someone chooses to add it.
 type Policy struct {
 	Allow []string `json:"allow"`
+	Ask   []string `json:"ask"`
 }
 
 // Load reads a policy file. It rejects anything unclear, such as a misspelled
@@ -21,19 +31,32 @@ func Load(path string) (*Policy, error) {
 	if err != nil {
 		return nil, err
 	}
-	var p Policy
+	p := Policy{Ask: []string{}}
 	if err := json.Unmarshal(data, &p, json.RejectUnknownMembers(true)); err != nil {
 		return nil, fmt.Errorf("policy %s: %w", path, err)
 	}
-	if p.Allow == nil {
-		return nil, fmt.Errorf(`policy %s: "allow" is missing`, path)
+	if p.Allow == nil || p.Ask == nil {
+		return nil, fmt.Errorf(`policy %s: "allow" must be a list, and so must "ask" if it is there`, path)
 	}
-	if slices.Contains(p.Allow, "") {
-		return nil, fmt.Errorf("policy %s: a tool name is empty", path)
+	for _, tool := range slices.Concat(p.Allow, p.Ask) {
+		if tool == "" {
+			return nil, fmt.Errorf("policy %s: a tool name is empty", path)
+		}
+		if slices.Contains(p.Allow, tool) && slices.Contains(p.Ask, tool) {
+			return nil, fmt.Errorf("policy %s: %q is in both lists", path, tool)
+		}
 	}
 	return &p, nil
 }
 
-func (p *Policy) Allows(tool string) bool {
-	return tool != "" && slices.Contains(p.Allow, tool)
+// Decide returns the rule for a tool. Names must match exactly.
+func (p *Policy) Decide(tool string) Decision {
+	switch {
+	case slices.Contains(p.Allow, tool):
+		return Allow
+	case slices.Contains(p.Ask, tool):
+		return Ask
+	default:
+		return Deny
+	}
 }

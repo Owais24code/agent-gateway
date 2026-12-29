@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -60,7 +61,7 @@ func forward([]byte) (gate.Verdict, error) { return gate.Verdict{Forward: true},
 func TestToolCallIsForwardedByteForByteAndLogged(t *testing.T) {
 	var out, log bytes.Buffer
 	err := run(t, t.Context(), upstream(t, "echo"),
-		Client{In: strings.NewReader(toolCall), Out: &out}, gate.New(audit.New(&log), nil).Check)
+		Client{In: strings.NewReader(toolCall), Out: &out}, gate.New(audit.New(&log), nil, nil, 0).Check)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +77,7 @@ func TestMalformedLineDoesNotStopTheProxy(t *testing.T) {
 	var out, log bytes.Buffer
 	in := "{not json\n\n\xff\x00\r\n" + toolCall
 	err := run(t, t.Context(), upstream(t, "echo"),
-		Client{In: strings.NewReader(in), Out: &out}, gate.New(audit.New(&log), nil).Check)
+		Client{In: strings.NewReader(in), Out: &out}, gate.New(audit.New(&log), nil, nil, 0).Check)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,5 +212,78 @@ func TestAnswersDoNotSplitServerMessages(t *testing.T) {
 	}
 	if strings.Count(out.String(), server) != 20 || strings.Count(out.String(), answer) != 20 {
 		t.Error("messages were mixed together or lost")
+	}
+}
+
+func TestOtherMessagesPassWhileACallWaits(t *testing.T) {
+	in, client := io.Pipe()
+	answer := make(chan struct{})
+	seen := make(chan string, 4)
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(t.Context(), upstream(t, "echo"), Client{In: in, Out: lineChan(seen), Err: io.Discard},
+			func(line []byte) (gate.Verdict, error) {
+				if string(line) == "wait\n" {
+					return gate.Verdict{Decide: func(context.Context) (gate.Verdict, error) {
+						<-answer
+						return gate.Verdict{Forward: true}, nil
+					}}, nil
+				}
+				return gate.Verdict{Forward: true}, nil
+			})
+	}()
+	io.WriteString(client, "wait\nother\n")
+	for i, want := range []string{"other\n", "wait\n"} {
+		select {
+		case got := <-seen:
+			if got != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%q never arrived", want)
+		}
+		if i == 0 {
+			close(answer)
+		}
+	}
+	client.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+type lineChan chan string
+
+func (c lineChan) Write(p []byte) (int, error) { c <- string(p); return len(p), nil }
+
+// An open question must not outlive the session, whichever side ends it.
+func TestWaitingCallIsDroppedWhenTheSessionEnds(t *testing.T) {
+	for _, mode := range []string{"echo", "exit"} {
+		t.Run(mode, func(t *testing.T) {
+			var in io.Reader = strings.NewReader("wait\n") // the client leaves at once
+			if mode == "exit" {
+				pipe, client := io.Pipe()
+				defer client.Close()
+				go io.WriteString(client, "wait\n")
+				in = pipe
+			}
+			var out bytes.Buffer
+			var asked, dropped atomic.Bool
+			run(t, t.Context(), upstream(t, mode), Client{In: in, Out: &out}, func([]byte) (gate.Verdict, error) {
+				asked.Store(true)
+				return gate.Verdict{Decide: func(ctx context.Context) (gate.Verdict, error) {
+					<-ctx.Done()
+					time.Sleep(20 * time.Millisecond) // closing a dialog takes a moment
+					dropped.Store(true)
+					return gate.Verdict{}, nil
+				}}, nil
+			})
+			if asked.Load() && !dropped.Load() {
+				t.Error("the proxy ended with a question still open")
+			}
+			if strings.Contains(out.String(), "wait") {
+				t.Error("an unanswered call reached the server")
+			}
+		})
 	}
 }

@@ -13,6 +13,7 @@ import (
 type Call struct {
 	ID   jsontext.Value // empty for a notification
 	Tool string         // empty if the message has no usable name
+	Args jsontext.Value // empty if there are none
 }
 
 // Line is what one line from the client contains.
@@ -21,6 +22,9 @@ type Line struct {
 	// Batch means the line holds an array of messages, which older MCP
 	// revisions allow.
 	Batch bool
+	// Cancels is the id of a request the client no longer waits for, as raw
+	// JSON, or empty.
+	Cancels string
 }
 
 var errAmbiguous = errors.New("message can be read in more than one way")
@@ -49,46 +53,45 @@ func Read(line []byte) (Line, error) {
 	}
 	result := Line{Batch: batch}
 	for _, message := range messages {
-		call, err := readMessage(message)
-		if err != nil {
+		if err := result.add(message); err != nil {
 			return Line{}, err
-		}
-		if call != nil {
-			result.Calls = append(result.Calls, *call)
 		}
 	}
 	return result, nil
 }
 
-func readMessage(message jsontext.Value) (*Call, error) {
+func (l *Line) add(message jsontext.Value) error {
 	// json/v2 rejects duplicate keys and invalid text.
 	var fields map[string]jsontext.Value
 	if err := json.Unmarshal(message, &fields); err != nil {
-		return nil, err
+		return err
 	}
 	if fields == nil || hasOtherCase(fields, "method", "params", "id") {
-		return nil, errAmbiguous
+		return errAmbiguous
 	}
-	method, ok := fields["method"]
+	if _, ok := fields["method"]; !ok {
+		return nil // a response
+	}
+	method, ok := text(fields["method"])
 	if !ok {
-		return nil, nil // a response
+		return errAmbiguous
 	}
-	name, ok := text(method)
-	if !ok {
-		return nil, errAmbiguous
-	}
-	if name != "tools/call" {
-		return nil, nil
-	}
-	call := &Call{ID: fields["id"]}
 	var params map[string]jsontext.Value
-	if json.Unmarshal(fields["params"], &params) == nil {
-		if hasOtherCase(params, "name") {
-			return nil, errAmbiguous
-		}
-		call.Tool, _ = text(params["name"])
+	if json.Unmarshal(fields["params"], &params) != nil {
+		params = nil
 	}
-	return call, nil
+
+	switch method {
+	case "tools/call":
+		if hasOtherCase(params, "name", "arguments") {
+			return errAmbiguous
+		}
+		tool, _ := text(params["name"])
+		l.Calls = append(l.Calls, Call{ID: fields["id"], Tool: tool, Args: params["arguments"]})
+	case "notifications/cancelled":
+		l.Cancels = string(params["requestId"])
+	}
+	return nil
 }
 
 // hasOtherCase reports keys like "Name" next to or instead of "name". Some
