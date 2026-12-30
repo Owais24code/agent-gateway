@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/Owais24code/agent-gateway/internal/mcp"
+	"github.com/Owais24code/agent-gateway/internal/policy"
 )
 
 // ErrTooLong means the call does not fit in the dialog. Showing only part of it
@@ -39,10 +40,16 @@ const script = `on run argv
 	display dialog (item 1 of argv) with title "Agent gateway" buttons {"Allow", "Deny"} default button "Deny" cancel button "Deny" with icon caution
 end run`
 
+// Question is a call and the argument rules that made it need approval.
+type Question struct {
+	Call  mcp.Call
+	Rules []policy.Rule
+}
+
 // Dialog shows the call in a macOS dialog and reports whether the person
 // allowed it. The dialog closes when ctx ends.
-func Dialog(ctx context.Context, call mcp.Call) (bool, error) {
-	text, err := describe(call)
+func Dialog(ctx context.Context, q Question) (bool, error) {
+	text, err := describe(q)
 	if err != nil {
 		return false, err
 	}
@@ -67,19 +74,45 @@ func Dialog(ctx context.Context, call mcp.Call) (bool, error) {
 	return strings.TrimSpace(out.String()) == "button returned:Allow", nil
 }
 
-func describe(call mcp.Call) (string, error) {
-	rows := []string{"An agent wants to run:", "", visible(call.Tool)}
+func describe(q Question) (string, error) {
+	rows := []string{"An agent wants to run:", "", visible(q.Call.Tool)}
 	var args map[string]jsontext.Value
-	switch err := json.Unmarshal(call.Args, &args); {
-	case len(call.Args) == 0 || err == nil && len(args) == 0:
-		rows = append(rows, "  (no arguments)")
-	case err != nil:
-		rows = append(rows, value(call.Args)...)
-	default:
-		for _, name := range slices.Sorted(maps.Keys(args)) {
-			rows = append(rows, "  "+visible(name)+":")
-			rows = append(rows, value(args[name])...)
+	unreadable := len(q.Call.Args) > 0 && json.Unmarshal(q.Call.Args, &args) != nil
+
+	indent := func(name string) string { return "  " + visible(name) }
+	if len(q.Rules) > 0 {
+		// What needs the person's attention goes first, under a heading that
+		// arguments cannot imitate because of their indentation.
+		rows = append(rows, "", "Stopped by your rules:")
+		conditions := map[string][]string{}
+		var order []string
+		for _, rule := range q.Rules {
+			if conditions[rule.Argument] == nil {
+				order = append(order, rule.Argument)
+			}
+			conditions[rule.Argument] = append(conditions[rule.Argument], rule.Op+" "+visible(string(rule.Value)))
 		}
+		for _, name := range order {
+			noun := "rule"
+			if len(conditions[name]) > 1 {
+				noun = "rules"
+			}
+			rows = append(rows, fmt.Sprintf("%s (%s: %s):", indent(name), noun, strings.Join(conditions[name], ", ")))
+			rows = append(rows, triggered(args, name, q.Rules)...)
+			delete(args, name)
+		}
+		if len(args) > 0 || unreadable {
+			rows = append(rows, "", "Other arguments:")
+		}
+	} else if len(args) == 0 && !unreadable {
+		rows = append(rows, "  (no arguments)")
+	}
+	if unreadable {
+		rows = append(rows, value(q.Call.Args)...)
+	}
+	for _, name := range slices.Sorted(maps.Keys(args)) {
+		rows = append(rows, indent(name)+":")
+		rows = append(rows, value(args[name])...)
 	}
 
 	height := 0
@@ -103,6 +136,21 @@ func width(row string) int {
 		}
 	}
 	return n
+}
+
+// triggered shows the argument that a rule looked at. Its type matters here: a
+// number sent as text stops at the rule even if it looks harmless.
+func triggered(args map[string]jsontext.Value, name string, rules []policy.Rule) []string {
+	v, ok := args[name]
+	if !ok {
+		return []string{"    (missing)"}
+	}
+	for _, rule := range rules {
+		if rule.Argument == name && v.Kind() == '"' && rule.Value.Kind() == '0' {
+			return []string{"    | " + visible(string(v)) + " (text, not a number)"}
+		}
+	}
+	return value(v)
 }
 
 // value puts a margin before each line, so text in an argument cannot pose as

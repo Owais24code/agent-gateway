@@ -12,7 +12,6 @@ import (
 
 	"github.com/Owais24code/agent-gateway/internal/approve"
 	"github.com/Owais24code/agent-gateway/internal/audit"
-	"github.com/Owais24code/agent-gateway/internal/mcp"
 	"github.com/Owais24code/agent-gateway/internal/policy"
 )
 
@@ -43,7 +42,7 @@ func pending(t *testing.T, g *Gate, line string) func(context.Context) (Verdict,
 	return v.Decide
 }
 
-func untilCancelled(ctx context.Context, _ mcp.Call) (bool, error) {
+func untilCancelled(ctx context.Context, _ approve.Question) (bool, error) {
 	<-ctx.Done()
 	return false, ctx.Err()
 }
@@ -56,13 +55,13 @@ func TestAPersonDecides(t *testing.T) {
 		reply   string
 		log     string
 	}{
-		{"approved", func(_ context.Context, c mcp.Call) (bool, error) {
-			return c.Tool == "write_note" && string(c.Args) == `{"name":"idea"}`, nil
+		{"approved", func(_ context.Context, q approve.Question) (bool, error) {
+			return q.Call.Tool == "write_note" && string(q.Call.Args) == `{"name":"idea"}`, nil
 		}, true, "", `"decision":"allow","reason":"approved"`},
-		{"declined", func(context.Context, mcp.Call) (bool, error) { return false, nil }, false, "declined", `"decision":"deny","reason":"declined"`},
+		{"declined", func(context.Context, approve.Question) (bool, error) { return false, nil }, false, "declined", `"decision":"deny","reason":"declined"`},
 		{"no answer", untilCancelled, false, "in time", `"decision":"deny","reason":"timed_out"`},
-		{"too long to show", func(context.Context, mcp.Call) (bool, error) { return false, approve.ErrTooLong }, false, "too long", `"decision":"deny","reason":"too_long"`},
-		{"nobody can be asked", func(context.Context, mcp.Call) (bool, error) { return true, errors.New("no screen") }, false, "could not ask", `"decision":"deny","reason":"unavailable"`},
+		{"too long to show", func(context.Context, approve.Question) (bool, error) { return false, approve.ErrTooLong }, false, "too long", `"decision":"deny","reason":"too_long"`},
+		{"nobody can be asked", func(context.Context, approve.Question) (bool, error) { return true, errors.New("no screen") }, false, "could not ask", `"decision":"deny","reason":"unavailable"`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -85,7 +84,7 @@ func TestAPersonDecides(t *testing.T) {
 // Once the client has given up, running the tool would surprise everyone.
 func TestCancelledCallDoesNotRun(t *testing.T) {
 	var log bytes.Buffer
-	g := askGate(t, &log, func(ctx context.Context, _ mcp.Call) (bool, error) {
+	g := askGate(t, &log, func(ctx context.Context, _ approve.Question) (bool, error) {
 		<-ctx.Done()
 		return true, nil // the click arrives just too late
 	}, time.Minute)
@@ -107,7 +106,7 @@ func TestPeopleAreAskedOneAtATime(t *testing.T) {
 	var log bytes.Buffer
 	asking := make(chan struct{}, 2)
 	answer := make(chan bool)
-	g := askGate(t, &log, func(context.Context, mcp.Call) (bool, error) {
+	g := askGate(t, &log, func(context.Context, approve.Question) (bool, error) {
 		asking <- struct{}{}
 		return <-answer, nil
 	}, time.Minute)

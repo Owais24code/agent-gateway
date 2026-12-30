@@ -9,15 +9,16 @@ import (
 	"github.com/Owais24code/agent-gateway/internal/approve"
 	"github.com/Owais24code/agent-gateway/internal/audit"
 	"github.com/Owais24code/agent-gateway/internal/mcp"
+	"github.com/Owais24code/agent-gateway/internal/policy"
 )
 
 // Approver asks a person about one call. It must return soon after ctx ends.
-type Approver func(context.Context, mcp.Call) (bool, error)
+type Approver func(context.Context, approve.Question) (bool, error)
 
 // hold returns a verdict that waits for a person. The clock starts now, not
 // when the dialog opens, because the client's own timeout is already running.
-func (g *Gate) hold(call mcp.Call) (Verdict, error) {
-	if err := g.log.Write(audit.Entry{Event: "tools/call", Tool: &call.Tool, Decision: "ask"}); err != nil {
+func (g *Gate) hold(call mcp.Call, rules []policy.Rule) (Verdict, error) {
+	if err := g.log.Write(audit.Entry{Event: "tools/call", Tool: &call.Tool, Decision: "ask", Rules: ruleNames(rules)}); err != nil {
 		return Verdict{}, err
 	}
 	waiting, cancel := context.WithDeadline(context.Background(), time.Now().Add(g.timeout))
@@ -28,13 +29,13 @@ func (g *Gate) hold(call mcp.Call) (Verdict, error) {
 		defer done()
 		defer context.AfterFunc(session, cancel)()
 
-		approved, err := g.askInTurn(waiting, call)
+		approved, err := g.askInTurn(waiting, approve.Question{Call: call, Rules: rules})
 		// Checked again because the answer may arrive just as time runs out.
 		if waiting.Err() != nil {
 			approved, err = false, waiting.Err()
 		}
 
-		entry := audit.Entry{Event: "tools/call", Tool: &call.Tool, Decision: "deny"}
+		entry := audit.Entry{Event: "tools/call", Tool: &call.Tool, Decision: "deny", Rules: ruleNames(rules)}
 		var reason string
 		switch {
 		case err == nil && approved:
@@ -67,14 +68,14 @@ func (g *Gate) hold(call mcp.Call) (Verdict, error) {
 
 // askInTurn shows one question at a time, so that a click cannot land on a
 // dialog that has just appeared on top of another.
-func (g *Gate) askInTurn(ctx context.Context, call mcp.Call) (bool, error) {
+func (g *Gate) askInTurn(ctx context.Context, q approve.Question) (bool, error) {
 	select {
 	case g.turn <- struct{}{}:
 		defer func() { <-g.turn }()
 	case <-ctx.Done():
 		return false, ctx.Err()
 	}
-	return g.ask(ctx, call)
+	return g.ask(ctx, q)
 }
 
 // track lets the client cancel a waiting call by its id.

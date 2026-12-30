@@ -85,21 +85,50 @@ func (g *Gate) Check(line []byte) (Verdict, error) {
 	}
 
 	call := message.Calls[0]
-	entry := audit.Entry{Event: "tools/call", Tool: &call.Tool}
-	switch g.policy.Decide(call.Tool) {
+	decision, rules := g.policy.DecideCall(call.Tool, call.Args)
+	entry := audit.Entry{Event: "tools/call", Tool: &call.Tool, Rules: ruleNames(rules)}
+	switch decision {
 	case policy.Allow:
 		entry.Decision = "allow"
 		return Verdict{Forward: true}, g.log.Write(entry)
 	case policy.Ask:
-		return g.hold(call)
+		return g.hold(call, rules)
 	default:
-		verdict, err := refuse(call, fmt.Sprintf("The tool %q is not allowed by the gateway's policy.", call.Tool))
+		reason := fmt.Sprintf("The tool %q is not allowed by the gateway's policy.", call.Tool)
+		if len(rules) > 0 {
+			// The limit itself is left out, or the agent could stay just under it.
+			reason = fmt.Sprintf("This call to %q is not allowed by the gateway's policy because of the argument %q.", call.Tool, rules[0].Argument)
+		}
+		verdict, err := refuse(call, reason)
 		if err != nil {
 			return Verdict{}, err
 		}
 		entry.Decision = "deny"
 		return verdict, g.log.Write(entry)
 	}
+}
+
+func ruleNames(rules []policy.Rule) []audit.Rule {
+	var names []audit.Rule
+	for _, r := range rules {
+		names = append(names, audit.Rule{Tool: r.Tool, Argument: r.Argument, Op: r.Op})
+	}
+	return names
+}
+
+// WarnAboutPolicy logs the rules that have no effect, so that nobody relies on
+// them.
+func (g *Gate) WarnAboutPolicy() error {
+	if g.policy == nil {
+		return nil
+	}
+	for _, rule := range g.policy.Ignored() {
+		entry := audit.Entry{Event: "policy_warning", Reason: "rule_ignored", Rules: ruleNames([]policy.Rule{rule})}
+		if err := g.log.Write(entry); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (g *Gate) refuseUnlessObserving(event, reason string) (Verdict, error) {

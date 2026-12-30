@@ -70,10 +70,51 @@ shows each decision:
 {"time":"2026-01-01T10:00:01.000000Z","event":"tools/call","tool":"delete_note","decision":"deny"}
 ```
 
+### Argument rules
+
+A refund of 5 and a refund of 5,000 are not the same risk. A rule looks at one
+argument and makes the tool's default stricter:
+
+```json
+{
+  "allow": ["search_notes", "refund", "delete_file"],
+  "ask": ["write_note"],
+  "rules": [
+    {"tool": "refund", "argument": "amount", "op": ">", "value": 50, "action": "ask"},
+    {"tool": "delete_file", "argument": "path", "op": "outside", "value": "/home/user/notes", "action": "deny"}
+  ]
+}
+```
+
+Here a refund of up to 50 runs right away and a larger one needs your approval.
+Files can only be deleted inside the notes directory.
+
+| Operator | Matches when the argument |
+|---|---|
+| `>` `>=` `<` `<=` | is a number that compares this way |
+| `contains` `equals` | is text that contains or equals the value, in the same case |
+| `outside` | is a path that is not below this directory |
+
+- **Rules only make things stricter.** `action` is `ask` or `deny`, and the
+  strictest matching rule wins. A rule with `allow` has no effect, and causes a
+  warning at startup. The tool itself must be in `allow` or `ask`.
+- **When in doubt, a rule matches.** That covers a missing argument and one of
+  the wrong type, so sending `"5000"` as text does not get around a limit.
+- **Paths are followed to where they lead**, through `..` and symlinks. They must
+  be absolute, because only the server knows what a relative path starts from.
+  The directory itself counts as outside.
+- **A rule sees only top-level arguments**, not values nested inside them.
+- **The log names the rule, not the values:** its tool, argument and operator.
+
+```json
+{"time":"2026-01-01T10:00:00.000000Z","event":"tools/call","tool":"refund","decision":"ask","rules":[{"tool":"refund","argument":"amount","op":">"}]}
+```
+
 ### Approval
 
-For an `ask` tool, the gateway opens a macOS dialog with the tool and all its
-arguments. **Deny** is the default button. Elsewhere than macOS there is no
+For an `ask` tool, or a call stopped by an `ask` rule, the gateway opens a macOS
+dialog with the tool and all its arguments. If a rule stopped the call, its
+argument and value come first. **Deny** is the default button. Elsewhere than macOS there is no
 dialog yet, so these calls are refused.
 
 - **No answer means no.** A call is refused after 25 seconds. Set
@@ -168,8 +209,14 @@ examples here leave out the two hashes:
 
 ## Limits
 
-- A policy allows or blocks a whole tool. It does not look at arguments, and it
-  does not cover other MCP features such as resources and prompts.
+- Rules see argument values, not intent. A determined agent can split one big
+  action into many small ones that each stay under a limit. Rate limits are not
+  built yet.
+- A path is checked before the call runs. Something that swaps a file for a
+  symlink in between can still lead the server elsewhere, and hard links are not
+  noticed.
+- A policy covers tool calls only, not other MCP features such as resources and
+  prompts.
 - Approval is only as good as the reading. The dialog shows what the agent asked
   for, not what the server will really do with it.
 - An agent that can control your screen or keyboard could click Allow itself.
@@ -188,8 +235,8 @@ examples here leave out the two hashes:
 
 ## Roadmap
 
-Policy, approval and the audit chain are in place. Possible next steps are rules
-that look at arguments, and approval on systems other than macOS.
+Policy, argument rules, approval and the audit chain are in place. Possible next
+steps are rate limits, and approval on systems other than macOS.
 
 ## Test
 

@@ -175,3 +175,24 @@ func TestVerifyReportsWhetherTheLogWasChanged(t *testing.T) {
 		t.Errorf("changed log: status %d, %q", status, out)
 	}
 }
+
+func TestRulesThatRelaxThePolicyCauseAWarning(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "calls.log")
+	policy := writePolicy(t, `{"allow":["search_notes"],"ask":["refund"],
+		"rules":[{"tool":"refund","argument":"amount","op":"<","value":777,"action":"allow"}]}`)
+	stdout, stderr, _ := runGateway(t, "-policy", policy, "-log", path)
+	if stdout != toolCall {
+		t.Errorf("the gateway did not run: %q, %q", stdout, stderr)
+	}
+	if !strings.Contains(stderr, "policy warning") || !strings.Contains(stderr, `"refund"`) {
+		t.Errorf("no warning on stderr: %q", stderr)
+	}
+	log, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(log), `"event":"policy_warning","reason":"rule_ignored","rules":[{"tool":"refund","argument":"amount","op":"<"}]`) ||
+		strings.Contains(string(log), "777") {
+		t.Errorf("log: %s", log)
+	}
+}

@@ -59,6 +59,9 @@ func main() {
 			fmt.Fprintln(os.Stderr, "gateway:", err)
 			os.Exit(1)
 		}
+		for _, r := range rules.Ignored() {
+			fmt.Fprintf(os.Stderr, "gateway: policy warning: the rule for %q on %q is ignored, because rules can only make a tool stricter\n", r.Tool, r.Argument)
+		}
 	}
 
 	// Clients stop a slow server with SIGTERM. Without this the gateway would
@@ -68,6 +71,10 @@ func main() {
 
 	client := proxy.Client{In: os.Stdin, Out: os.Stdout, Err: os.Stderr}
 	g := gate.New(log, rules, approve.Dialog, *askTimeout)
+	if err := g.WarnAboutPolicy(); err != nil {
+		fmt.Fprintln(os.Stderr, "gateway:", err)
+		os.Exit(1)
+	}
 	err := proxy.Run(ctx, flag.Args(), client, proxy.Rules{Check: g.Check, FilterReply: g.FilterReply})
 	if err == nil {
 		return

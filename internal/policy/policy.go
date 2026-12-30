@@ -19,9 +19,11 @@ const (
 
 // Policy lists the tools that may be called. Everything else is denied, so a
 // tool that a server adds later stays blocked until someone chooses to add it.
+// Rules can make a listed tool stricter for certain argument values.
 type Policy struct {
 	Allow []string `json:"allow"`
 	Ask   []string `json:"ask"`
+	Rules []Rule   `json:"rules"`
 }
 
 // Load reads a policy file. It rejects anything unclear, such as a misspelled
@@ -31,7 +33,7 @@ func Load(path string) (*Policy, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := Policy{Ask: []string{}}
+	p := Policy{Ask: []string{}, Rules: []Rule{}}
 	if err := json.Unmarshal(data, &p, json.RejectUnknownMembers(true)); err != nil {
 		return nil, fmt.Errorf("policy %s: %w", path, err)
 	}
@@ -44,6 +46,14 @@ func Load(path string) (*Policy, error) {
 		}
 		if slices.Contains(p.Allow, tool) && slices.Contains(p.Ask, tool) {
 			return nil, fmt.Errorf("policy %s: %q is in both lists", path, tool)
+		}
+	}
+	if p.Rules == nil {
+		return nil, fmt.Errorf(`policy %s: "rules" must be a list`, path)
+	}
+	for i := range p.Rules {
+		if err := p.Rules[i].prepare(&p); err != nil {
+			return nil, fmt.Errorf("policy %s: rule %d: %w", path, i+1, err)
 		}
 	}
 	return &p, nil

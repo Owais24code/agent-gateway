@@ -2,9 +2,9 @@ package audit
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	jsonv1 "encoding/json"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -60,20 +60,21 @@ func Open(path string) (*Log, error) {
 
 func (c *chainFile) append(e Entry) error {
 	return c.locked(func() error {
-		body, err := jsonv1.Marshal(struct {
+		line, err := encode(struct {
 			Entry
 			Prev string `json:"prev"`
 		}{e, c.head})
 		if err != nil {
 			return err
 		}
+		body := bytes.TrimSuffix(line, []byte("\n"))
 		hash := hashOf(body)
-		line := string(body[:len(body)-1]) + hashStart + hash + hashEnd
-		if _, err := c.file.WriteString(line); err != nil {
+		full := string(body[:len(body)-1]) + hashStart + hash + hashEnd
+		if _, err := c.file.WriteString(full); err != nil {
 			// Half an entry would make the whole log look tampered with.
 			return errors.Join(err, c.file.Truncate(c.size))
 		}
-		c.size += int64(len(line))
+		c.size += int64(len(full))
 		c.head = hash
 		return nil
 	})
