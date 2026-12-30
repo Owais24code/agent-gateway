@@ -46,7 +46,7 @@ func run(t *testing.T, ctx context.Context, command []string, client Client, che
 	t.Helper()
 	client.Err = io.Discard
 	done := make(chan error, 1)
-	go func() { done <- Run(ctx, command, client, check) }()
+	go func() { done <- Run(ctx, command, client, Rules{Check: check}) }()
 	select {
 	case err := <-done:
 		return err
@@ -222,7 +222,7 @@ func TestOtherMessagesPassWhileACallWaits(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- Run(t.Context(), upstream(t, "echo"), Client{In: in, Out: lineChan(seen), Err: io.Discard},
-			func(line []byte) (gate.Verdict, error) {
+			Rules{Check: func(line []byte) (gate.Verdict, error) {
 				if string(line) == "wait\n" {
 					return gate.Verdict{Decide: func(context.Context) (gate.Verdict, error) {
 						<-answer
@@ -230,7 +230,7 @@ func TestOtherMessagesPassWhileACallWaits(t *testing.T) {
 					}}, nil
 				}
 				return gate.Verdict{Forward: true}, nil
-			})
+			}})
 	}()
 	io.WriteString(client, "wait\nother\n")
 	for i, want := range []string{"other\n", "wait\n"} {
@@ -285,5 +285,28 @@ func TestWaitingCallIsDroppedWhenTheSessionEnds(t *testing.T) {
 				t.Error("an unanswered call reached the server")
 			}
 		})
+	}
+}
+
+func TestServerMessagesGoThroughTheFilter(t *testing.T) {
+	broken := errors.New("disk full")
+	for _, fail := range []bool{false, true} {
+		var out bytes.Buffer
+		err := Run(t.Context(), upstream(t, "echo"), Client{In: strings.NewReader("secret\nother\n"), Out: &out, Err: io.Discard},
+			Rules{Check: forward, FilterReply: func(line []byte) ([]byte, error) {
+				if string(line) != "secret\n" {
+					return line, nil
+				}
+				if fail {
+					return nil, broken
+				}
+				return []byte("filtered\n"), nil
+			}})
+		if fail && (!errors.Is(err, broken) || out.Len() != 0) {
+			t.Errorf("want nothing sent after a failure, got %q, %v", out.String(), err)
+		}
+		if !fail && (err != nil || out.String() != "filtered\nother\n") {
+			t.Errorf("got %q, %v", out.String(), err)
+		}
 	}
 }

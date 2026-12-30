@@ -67,7 +67,8 @@ func main() {
 	defer stop()
 
 	client := proxy.Client{In: os.Stdin, Out: os.Stdout, Err: os.Stderr}
-	err := proxy.Run(ctx, flag.Args(), client, gate.New(log, rules, approve.Dialog, *askTimeout).Check)
+	g := gate.New(log, rules, approve.Dialog, *askTimeout)
+	err := proxy.Run(ctx, flag.Args(), client, proxy.Rules{Check: g.Check, FilterReply: g.FilterReply})
 	if err == nil {
 		return
 	}

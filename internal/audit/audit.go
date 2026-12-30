@@ -15,7 +15,7 @@ type Entry struct {
 	Event    string    `json:"event"`
 	Tool     *string   `json:"tool,omitempty"`
 	Decision string    `json:"decision,omitempty"` // empty without a policy
-	Reason   string    `json:"reason,omitempty"`   // how an approval ended
+	Reason   string    `json:"reason,omitempty"`   // why, if the decision alone does not say
 }
 
 // Log writes one JSON object per line. Several goroutines may use it.

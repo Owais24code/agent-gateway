@@ -147,9 +147,13 @@ examples here leave out the two hashes:
 
 ## Behavior
 
-- **Forwarded messages are never rewritten.** The gateway reads each line only to
-  find the method and tool name, then forwards the original bytes. It does not
-  depend on an MCP protocol version.
+- **Forwarded messages are never rewritten, with one exception.** With a policy
+  set, a `tools/list` result is filtered, so the agent only sees tools it may
+  call or ask about. The entries that stay, and everything around them, keep
+  their original bytes. All other lines are only read, then forwarded as they
+  are. The gateway does not depend on an MCP protocol version.
+- **A tool list that cannot be read clearly is withheld.** The client gets an
+  error instead, and the log shows a refused `tools/list`.
 - **Arguments are not logged**, because they can contain secrets.
 - **Lines that could hide a call are not trusted.** If another JSON parser could
   read a line differently, it is logged as `unparsed_message`. With a policy it
@@ -169,8 +173,10 @@ examples here leave out the two hashes:
 - Approval is only as good as the reading. The dialog shows what the agent asked
   for, not what the server will really do with it.
 - An agent that can control your screen or keyboard could click Allow itself.
-- Blocked tools still appear in the tool list, because hiding them would mean
-  rewriting the server's messages.
+- Hiding blocked tools only keeps them out of the agent's way. A dishonest
+  server can still reveal their names, for example in another tool's
+  description, or by answering request `1` with the id `"1"`, which some clients
+  accept and the gateway does not match. Calling such a tool is still refused.
 - It only sees traffic sent through it. An agent that can start the server
   itself can go around it.
 - The log shows changes but does not prevent them. The server runs as your user,

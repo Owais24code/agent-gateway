@@ -29,13 +29,21 @@ type Client struct {
 	Err io.Writer // receives the server's own stderr
 }
 
+// Rules decide what passes. An error from either function stops the proxy
+// without passing on that line.
+type Rules struct {
+	// Check decides on each client line before it is forwarded.
+	Check func([]byte) (gate.Verdict, error)
+	// FilterReply returns what the client gets for a server line. If it is nil,
+	// server lines pass unchanged.
+	FilterReply func([]byte) ([]byte, error)
+}
+
 // Run starts command and relays lines both ways until either side is done.
-// check decides on each client line before it is forwarded, and an error from
-// it stops the proxy without forwarding that line.
 //
 // If the server exits first, Run returns its exit error, if any. A read from
 // client.In may still be blocked then, so the caller is expected to exit.
-func Run(ctx context.Context, command []string, client Client, check func([]byte) (gate.Verdict, error)) error {
+func Run(ctx context.Context, command []string, client Client, rules Rules) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
@@ -83,7 +91,7 @@ func Run(ctx context.Context, command []string, client Client, check func([]byte
 		// An error here means one side is gone, which is a normal ending. The
 		// exceptions call cancel themselves.
 		_ = pump(client.In, func(line []byte) error {
-			verdict, err := check(line)
+			verdict, err := rules.Check(line)
 			if err != nil {
 				cancel(err)
 				return err
@@ -115,6 +123,12 @@ func Run(ctx context.Context, command []string, client Client, check func([]byte
 	go func() {
 		defer close(relayed)
 		err := pump(serverOut, func(line []byte) error {
+			if rules.FilterReply != nil {
+				var err error
+				if line, err = rules.FilterReply(line); err != nil {
+					return err
+				}
+			}
 			_, err := clientOut.Write(line)
 			return err
 		})

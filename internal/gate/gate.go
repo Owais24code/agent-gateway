@@ -23,8 +23,8 @@ type Verdict struct {
 	Decide func(context.Context) (Verdict, error)
 }
 
-// Gate decides on client lines. Check is for one goroutine, but the Decide
-// functions it returns can run in others.
+// Gate decides on client lines and filters server lines. Check is for one
+// goroutine, but FilterReply and the Decide functions can run in others.
 type Gate struct {
 	log     *audit.Log
 	policy  *policy.Policy
@@ -35,6 +35,7 @@ type Gate struct {
 	mu      sync.Mutex
 	next    int
 	waiting map[int]waitingCall
+	lists   map[string]listRequest
 }
 
 // New returns a gate that enforces rules. With nil rules it only logs. Calls
@@ -43,6 +44,7 @@ func New(log *audit.Log, rules *policy.Policy, ask Approver, timeout time.Durati
 	return &Gate{
 		log: log, policy: rules, ask: ask, timeout: timeout,
 		turn: make(chan struct{}, 1), waiting: map[int]waitingCall{},
+		lists: map[string]listRequest{},
 	}
 }
 
@@ -70,6 +72,13 @@ func (g *Gate) Check(line []byte) (Verdict, error) {
 	}
 	if message.Cancels != "" {
 		g.cancelWaiting(message.Cancels)
+	}
+	for _, id := range message.Lists {
+		// Noted before the request is forwarded, so that the reply cannot come
+		// first.
+		if !g.expectList(id) {
+			return g.refuseUnlessObserving("unparsed_message", "The gateway cannot use this request's id.")
+		}
 	}
 	if len(message.Calls) == 0 {
 		return Verdict{Forward: true}, nil

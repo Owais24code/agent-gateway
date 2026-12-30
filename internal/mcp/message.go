@@ -19,6 +19,8 @@ type Call struct {
 // Line is what one line from the client contains.
 type Line struct {
 	Calls []Call
+	// Lists holds the ids of tools/list requests.
+	Lists []jsontext.Value
 	// Batch means the line holds an array of messages, which older MCP
 	// revisions allow.
 	Batch bool
@@ -32,8 +34,7 @@ var errAmbiguous = errors.New("message can be read in more than one way")
 // Read finds the tool calls in a line. It fails on anything another parser
 // could read differently, because a call hidden that way would go unseen.
 func Read(line []byte) (Line, error) {
-	line = bytes.TrimSuffix(line, []byte("\n"))
-	line = bytes.TrimSuffix(line, []byte("\r"))
+	line = trimEnding(line)
 	// Python servers also end a line at a carriage return, so they could see
 	// several messages where we see one. JSON never needs a raw one.
 	if bytes.ContainsRune(line, '\r') {
@@ -88,6 +89,10 @@ func (l *Line) add(message jsontext.Value) error {
 		}
 		tool, _ := text(params["name"])
 		l.Calls = append(l.Calls, Call{ID: fields["id"], Tool: tool, Args: params["arguments"]})
+	case "tools/list":
+		if id, ok := fields["id"]; ok {
+			l.Lists = append(l.Lists, id)
+		}
 	case "notifications/cancelled":
 		l.Cancels = string(params["requestId"])
 	}
@@ -96,7 +101,7 @@ func (l *Line) add(message jsontext.Value) error {
 
 // hasOtherCase reports keys like "Name" next to or instead of "name". Some
 // servers treat them as the same field and others do not.
-func hasOtherCase(fields map[string]jsontext.Value, names ...string) bool {
+func hasOtherCase[V any](fields map[string]V, names ...string) bool {
 	for key := range fields {
 		for _, name := range names {
 			if key != name && strings.EqualFold(key, name) {
